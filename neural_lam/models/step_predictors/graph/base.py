@@ -11,6 +11,10 @@ from ....datastore import BaseDatastore
 from ....gnn_layers import get_gnn_class
 from ..base import StepPredictor
 
+# Lower bound on the predicted standard deviation. Keeps NLL and CRPS finite
+# when the raw uncertainty output saturates softplus (see issue #932).
+MIN_PRED_STD = 1e-4
+
 
 class BaseGraphModel(StepPredictor):
     """
@@ -266,8 +270,9 @@ class BaseGraphModel(StepPredictor):
         pred_std : torch.Tensor or None
             Shape ``(B, num_grid_nodes, num_state_vars)`` when ``output_std`` is
             True, otherwise ``None``. Per-feature predicted standard
-            deviation (raw softplus output, not rescaled by diff
-            statistics). Dims: same as ``prev_state``.
+            deviation: softplus output plus ``MIN_PRED_STD``, so it is
+            strictly positive. Not rescaled by diff statistics. Dims: same as
+            ``prev_state``.
         """
         batch_size = prev_state.shape[0]
 
@@ -327,10 +332,14 @@ class BaseGraphModel(StepPredictor):
             pred_delta_mean, pred_std_raw = net_output.chunk(
                 2, dim=-1
             )  # both (B, num_grid_nodes, num_state_vars)
-            # NOTE: The predicted std. is not scaled in any way here
+            # NOTE: The predicted std. is not scaled in any way here. The
+            # floor keeps it strictly positive, so NLL and CRPS never divide
+            # by zero, even when the raw output saturates softplus.
             # linter for some reason does not think softplus is callable
             # pylint: disable-next=not-callable
-            pred_std = torch.nn.functional.softplus(pred_std_raw) + 1e-4
+            pred_std = (
+                torch.nn.functional.softplus(pred_std_raw) + MIN_PRED_STD
+            )
         else:
             pred_delta_mean = net_output
             pred_std = None
